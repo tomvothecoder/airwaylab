@@ -16,7 +16,8 @@ const h = vi.hoisted(() => {
     return Promise.resolve();
   });
   const clearPersistedNights = vi.fn();
-  return { clearSpy, objectStore, runTxMock, clearPersistedNights };
+  const saveOscarConnection = vi.fn().mockResolvedValue(undefined);
+  return { clearSpy, objectStore, runTxMock, clearPersistedNights, saveOscarConnection };
 });
 
 vi.mock('@/lib/idb-core', () => ({
@@ -32,6 +33,8 @@ vi.mock('@/lib/persistence', () => ({
   clearPersistedNights: h.clearPersistedNights,
 }));
 
+vi.mock('@/lib/oscar-backup', () => ({ saveOscarConnection: h.saveOscarConnection }));
+
 import { clearAllLocalData } from '@/lib/clear-local-data';
 
 describe('clearAllLocalData', () => {
@@ -46,6 +49,7 @@ describe('clearAllLocalData', () => {
     await clearAllLocalData();
 
     expect(h.clearPersistedNights).toHaveBeenCalledTimes(1);
+    expect(h.saveOscarConnection).toHaveBeenCalledWith();
     expect(h.runTxMock).toHaveBeenCalledTimes(1);
     expect(h.runTxMock.mock.calls[0]![0]).toEqual([
       'waveforms',

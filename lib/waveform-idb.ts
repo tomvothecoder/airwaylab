@@ -137,7 +137,7 @@ export async function loadWaveform(dateStr: string): Promise<StoredWaveform | nu
 /**
  * Delete a specific waveform from IndexedDB.
  */
-async function deleteWaveform(dateStr: string): Promise<void> {
+export async function deleteWaveform(dateStr: string): Promise<void> {
   try {
     await runTx(STORE_NAME, 'readwrite', (tx) =>
       tx.objectStore(STORE_NAME).delete(dateStr),

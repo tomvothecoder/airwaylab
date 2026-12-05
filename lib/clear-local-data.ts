@@ -7,6 +7,7 @@ import {
   DASHBOARD_SUMMARY_STORE_NAME,
 } from '@/lib/idb-core';
 import { clearPersistedNights } from '@/lib/persistence';
+import { saveOscarConnection } from '@/lib/oscar-backup';
 
 /**
  * Wipe ALL browser-local AirwayLab data on this device: the localStorage
@@ -28,7 +29,7 @@ export async function clearAllLocalData(): Promise<void> {
   }
 
   // Clear every store in a single transaction (one DB, one connection).
-  await runTx(
+  await Promise.all([saveOscarConnection(), runTx(
     [
       WAVEFORM_STORE_NAME,
       OXIMETRY_STORE_NAME,
@@ -44,5 +45,5 @@ export async function clearAllLocalData(): Promise<void> {
       tx.objectStore(PLD_TRACES_STORE_NAME).clear(),
       tx.objectStore(DASHBOARD_SUMMARY_STORE_NAME).clear(),
     ],
-  );
+  )]);
 }

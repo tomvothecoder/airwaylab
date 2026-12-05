@@ -85,6 +85,8 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+On a standalone local install (no Supabase, PostHog, or Sentry browser configuration), Chrome or Edge can remember your ResMed OSCAR backup. In **Analyze**, choose **Connect OSCAR Backup** and select `OSCAR20_Data/Profiles/<profile>/<machine>/Backup` (older OSCAR versions use `OSCAR_Data`). Click **Refresh OSCAR Backup** after importing data in OSCAR, or enable **Refresh when Analyze opens**. If permission expires, reconnect manually. Other browsers can use **Select Folder**. Clear local data before configuring cloud features on the same origin if you want to keep those results separate.
+
 ### Tests
 
 ```bash

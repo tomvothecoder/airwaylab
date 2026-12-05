@@ -391,6 +391,9 @@ export default function PrivacyPolicyPage() {
             <li>Feature gate state</li>
           </ul>
           <p>
+            On a standalone local install, connecting an OSCAR backup saves a read-only folder handle and a file metadata fingerprint in IndexedDB. Refresh processes the files in your browser. Disconnect forgets the handle; clearing local data also removes saved results.
+          </p>
+          <p className="text-sm text-muted-foreground">
             This data never leaves your browser. You can clear it at any time via your browser
             settings or by clearing the AirwayLab analysis data from the dashboard.
           </p>

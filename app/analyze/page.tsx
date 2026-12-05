@@ -4,6 +4,9 @@ import Link from 'next/link';
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { FileUpload } from '@/components/upload/file-upload';
+import { OscarBackup } from '@/components/upload/oscar-backup';
+import { isStandaloneOscar } from '@/lib/oscar-backup';
+import { waveformOrchestrator } from '@/lib/waveform-orchestrator';
 import { ProgressDisplay } from '@/components/upload/progress-display';
 import { ContributionNudgeDialog } from '@/components/upload/contribution-nudge-dialog';
 import { ErrorDataSubmission } from '@/components/upload/error-data-submission';
@@ -103,6 +106,10 @@ function AnalyzePageInner() {
   const checkoutParam = searchParams.get('checkout');
   const [showCheckoutBanner, setShowCheckoutBanner] = useState(checkoutParam === 'success');
   const [state, setState] = useState<AnalysisState>(orchestrator.getState());
+  const [oscarBusy, setOscarBusy] = useState(false);
+  const [oscarRevision, setOscarRevision] = useState(0);
+  const oscarRunRef = useRef(false);
+  const oscarBusyRef = useRef(false);
   const [selectedNight, setSelectedNight] = useState<number>(0);
   const [isDemo, setIsDemo] = useState(false);
   const [showPurchaseBanner, setShowPurchaseBanner] = useState(false);
@@ -351,6 +358,14 @@ function AnalyzePageInner() {
       setState(newState);
       // Persist results when analysis completes
       if (newState.status === 'complete' && newState.nights.length > 0) {
+        if (oscarRunRef.current) {
+          setPersistedData(prev => ({
+            nights: mergeNightsByDate(newState.nights, prev?.nights ?? []),
+            therapyChangeDate: newState.therapyChangeDate,
+            savedAt: Date.now(),
+          }));
+          return;
+        }
         events.analysisComplete(newState.nights.length);
 
         // PostHog experiment: fire tier_window_hit when community cap excludes nights
@@ -390,18 +405,20 @@ function AnalyzePageInner() {
         }
         hadOximetryRef.current = hasOximetry;
 
-        // Track analysis session (fire-and-forget, non-blocking)
-        const glasgowSum = newState.nights.reduce((s, n) => s + n.glasgow.overall, 0);
-        fetch('/api/track-analysis', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            nightCount: newState.nights.length,
-            hasOximetry,
-            isDemo: false,
-            glasgowAvg: Math.round((glasgowSum / newState.nights.length) * 100) / 100,
-          }),
-        }).catch(() => { /* non-critical */ });
+        // A standalone cache can contain OSCAR nights even after disconnecting.
+        if (!isStandaloneOscar()) {
+          const glasgowSum = newState.nights.reduce((s, n) => s + n.glasgow.overall, 0);
+          fetch('/api/track-analysis', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              nightCount: newState.nights.length,
+              hasOximetry,
+              isDemo: false,
+              glasgowAvg: Math.round((glasgowSum / newState.nights.length) * 100) / 100,
+            }),
+          }).catch(() => { /* non-critical */ });
+        }
 
         // Contribute data: auto if opted in, show nudge if first time.
         // Gated behind auth — the contribution endpoints now require a logged-in
@@ -462,6 +479,8 @@ function AnalyzePageInner() {
 
   const handleFiles = useCallback(
     (sdFiles: File[], oxFiles: File[], deviceType?: string, bmcSerial?: string) => {
+      if (oscarBusyRef.current) return;
+      oscarRunRef.current = false;
       setIsDemo(false);
       sdFilesRef.current = sdFiles;
       if (lifetimeNights > 0) {
@@ -472,12 +491,33 @@ function AnalyzePageInner() {
     [lifetimeNights]
   );
 
+  const onOscarBusy = useCallback((busy: boolean) => {
+    oscarBusyRef.current = busy;
+    setOscarBusy(busy);
+  }, []);
+
+  const analyzeOscar = useCallback(async (files: File[]) => {
+    if (['uploading', 'processing'].includes(orchestrator.getState().status)) return false;
+    oscarRunRef.current = true;
+    sdFilesRef.current = files;
+    waveformOrchestrator.reset();
+    try {
+      await orchestrator.analyze(files, undefined, 'resmed', undefined, tierRef.current, overrideWindowDaysRef.current, true);
+      return !orchestrator.getState().persistenceWarning;
+    } catch {
+      // The orchestrator already surfaces the error in the UI.
+      return false;
+    }
+  }, []);
+
   const handleOximetryUpload = useCallback(() => {
+    if (oscarBusyRef.current) return;
     oxInputRef.current?.click();
   }, []);
 
   const handleOximetryChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
+      if (oscarBusyRef.current) return;
       const files = Array.from(e.target.files || []);
       if (files.length === 0) {
         if (oxInputRef.current) oxInputRef.current.value = '';
@@ -551,6 +591,7 @@ function AnalyzePageInner() {
   }, []);
 
   const loadDemo = useCallback(() => {
+    if (oscarBusyRef.current) return;
     setIsDemo(true);
     setSelectedNight(0);
     hadOximetryRef.current = SAMPLE_NIGHTS.some((n) => !!n.oximetry);
@@ -560,6 +601,7 @@ function AnalyzePageInner() {
   }, []);
 
   const handleReset = useCallback(() => {
+    if (oscarBusyRef.current) return;
     // Show demo star prompt when exiting demo (if not already shown)
     if (isDemo) {
       try {
@@ -589,10 +631,12 @@ function AnalyzePageInner() {
   }, [isDemo]);
 
   const handleClearLocalData = useCallback(async () => {
+    if (oscarBusyRef.current) return;
     // Clears the localStorage summary AND all IndexedDB stores (the bulk of
     // the local footprint) — frees space without touching the account/server.
     try {
       await clearAllLocalData();
+      setOscarRevision(revision => revision + 1);
     } catch (err) {
       Sentry.captureException(err, { tags: { action: 'clear-local-data' } });
     }
@@ -830,8 +874,12 @@ function AnalyzePageInner() {
         </div>
       )}
 
-      {/* Upload State — hidden when persisted results are loaded */}
-      {status === 'idle' && !isDemo && (
+      {!isDemo && searchParams.get('demo') === null && (
+        <OscarBackup key={oscarRevision} disabled={status === 'uploading' || status === 'processing'} onBusy={onOscarBusy} onAnalyze={analyzeOscar} />
+      )}
+
+      {/* Upload State — hidden while refreshing */}
+      {status === 'idle' && !isDemo && !oscarBusy && (
         !persistedData ? (
           <div className="mx-auto max-w-lg">
             <DemoCTA onLoadDemo={loadDemo} />
@@ -912,7 +960,7 @@ function AnalyzePageInner() {
               <RotateCcw className="mr-2 h-3 w-3" /> Try Again
             </Button>
           </div>
-          <ErrorDataSubmission error={error ?? 'Unknown error'} files={sdFilesRef.current} />
+          {!oscarRunRef.current && <ErrorDataSubmission error={error ?? 'Unknown error'} files={sdFilesRef.current} />}
         </div>
       )}
 

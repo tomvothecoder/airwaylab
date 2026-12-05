@@ -27,6 +27,7 @@ import {
 import { storeOximetryTrace, loadOximetryTrace } from './oximetry-trace-idb';
 import { storeBreathData, loadBreathData } from './breath-data-idb';
 import { loadPLDTrace } from './pld-trace-idb';
+import { deleteWaveform } from './waveform-idb';
 import type { CompactBreath } from './breath-data-idb';
 import type { StoredPLDTrace } from './pld-trace-idb';
 
@@ -124,7 +125,8 @@ class AnalysisOrchestrator {
     deviceType?: string,
     bmcSerial?: string,
     tier: Tier = 'community',
-    overrideWindowDays?: number
+    overrideWindowDays?: number,
+    localRefresh = false
   ): Promise<NightResult[]> {
     this.currentTier = tier;
     this.currentOverrideWindowDays = overrideWindowDays;
@@ -150,7 +152,9 @@ class AnalysisOrchestrator {
       let unchangedDates: string[] = [];
       let filesToProcess: File[];
 
-      if (manifest) {
+      if (localRefresh) {
+        filesToProcess = sdArr;
+      } else if (manifest) {
         const diff = diffAgainstManifest(sdArr, manifest);
         // Only trust "unchanged" if we actually have cached results for them
         unchangedDates = diff.unchanged.filter((d) => cachedDateSet.has(d));
@@ -251,7 +255,7 @@ class AnalysisOrchestrator {
       }
 
       // ── Save manifest early so mid-analysis refresh can diff on re-upload ──
-      saveManifest(buildManifest(sdArr));
+      if (!localRefresh) saveManifest(buildManifest(sdArr));
 
       // ── Read files into ArrayBuffers ──
       const totalFiles = filesToProcess.length;
@@ -297,18 +301,20 @@ class AnalysisOrchestrator {
 
       // ── Set up incremental persistence ──
       this.incrementalNights = [];
-      this.installBeforeUnload();
+      if (!localRefresh) this.installBeforeUnload();
 
-      const newNights = await this.runWorker(files, oximetryCSVs, (night) => {
+      const newNights = await this.runWorker(files, oximetryCSVs, localRefresh ? undefined : (night) => {
         this.incrementalNights.push(night);
         this.debouncedPersist();
-      }, deviceType, bmcSerial);
+      }, deviceType, bmcSerial, 1, localRefresh);
+      if (localRefresh && newNights.length === 0) throw new Error('No usable nights were found in the backup.');
 
       // ── Clean up incremental state ──
       this.clearIncrementalState();
 
       // ── Merge cached + new ──
-      const merged = mergeNights(cachedNights, newNights);
+      const merged = mergeNights(cachedNights, newNights, localRefresh);
+      if (localRefresh) await Promise.all(newNights.map(night => deleteWaveform(night.dateStr)));
       await restoreOximetryTraces(merged);
       await restoreBreathData(merged);
       await restorePLDTraces(merged);
@@ -374,7 +380,8 @@ class AnalysisOrchestrator {
     onNightComplete?: (night: NightResult) => void,
     deviceType?: string,
     bmcSerial?: string,
-    attempt = 1
+    attempt = 1,
+    localRefresh = false
   ): Promise<NightResult[]> {
     return new Promise((resolve, reject) => {
       // Progress-aware timeout: resets on any worker message.
@@ -386,6 +393,8 @@ class AnalysisOrchestrator {
       let idleTimer: ReturnType<typeof setTimeout>;
       const DEFAULT_SAMPLING_RATE = 25;
       const pendingIdbWrites: Promise<void>[] = [];
+      const stagedWrites: (() => Promise<void>)[] = [];
+      let backupIncomplete = false;
 
       const startIdleTimer = () => {
         clearTimeout(idleTimer);
@@ -459,14 +468,14 @@ class AnalysisOrchestrator {
             const breaths = msg.breaths;
             const trace = msg.oximetryTrace;
             if (breaths && breaths.length > 0) {
-              pendingIdbWrites.push(
-                storeBreathData(night.dateStr, breaths, DEFAULT_SAMPLING_RATE)
-              );
+              const write = () => storeBreathData(night.dateStr, breaths, DEFAULT_SAMPLING_RATE);
+              if (localRefresh) stagedWrites.push(write);
+              else pendingIdbWrites.push(write());
             }
             if (trace) {
-              pendingIdbWrites.push(
-                storeOximetryTrace(night.dateStr, trace)
-              );
+              const write = () => storeOximetryTrace(night.dateStr, trace);
+              if (localRefresh) stagedWrites.push(write);
+              else pendingIdbWrites.push(write());
             }
             onNightComplete?.(night);
             break;
@@ -497,10 +506,15 @@ class AnalysisOrchestrator {
             if (skipWarnings.length > 0) {
               this.setState({ warnings: [...this.state.warnings, ...skipWarnings] });
             }
-            Promise.allSettled(pendingIdbWrites).then(() => resolve(safeNights));
+            if (localRefresh && (backupIncomplete || skipWarnings.length > 0)) {
+              reject(new Error('Some OSCAR files could not be analyzed. Re-import the backup in OSCAR and retry.'));
+              break;
+            }
+            Promise.allSettled([...pendingIdbWrites, ...stagedWrites.map(write => write())]).then(() => resolve(safeNights));
             break;
           }
           case 'WARNING': {
+            if (msg.checkpoint === 'parse_file_failed' || msg.checkpoint === 'no_flow_signal') backupIncomplete = true;
             const isTruncated = msg.detail.includes('Truncated');
             // Truncated EDFs are common on SD cards (power loss, incomplete writes).
             // oximetry_insufficient_samples fires once per night when the user's
@@ -523,6 +537,7 @@ class AnalysisOrchestrator {
             break;
           }
           case 'SETTINGS_DIAGNOSTIC':
+            if (localRefresh) break;
             this.settingsDiagnostic = msg;
             // Device data is saved to Supabase via /api/device-diagnostic below.
             // No Sentry capture needed — the API endpoint handles error tracking.
@@ -563,7 +578,7 @@ class AnalysisOrchestrator {
             category: 'analysis',
             level: 'warning',
           });
-          this.runWorker(files, oximetryCSVs, onNightComplete, deviceType, bmcSerial, 2)
+          this.runWorker(files, oximetryCSVs, onNightComplete, deviceType, bmcSerial, 2, localRefresh)
             .then(resolve)
             .catch(reject);
           return;
@@ -1070,7 +1085,8 @@ function persistPLDTraces(_nights: NightResult[]): void {
  */
 function mergeNights(
   cached: NightResult[],
-  fresh: NightResult[]
+  fresh: NightResult[],
+  preferFresh = false
 ): NightResult[] {
   const map = new Map<string, NightResult>();
 
@@ -1081,7 +1097,9 @@ function mergeNights(
   // if cached is missing it (fills empty data)
   for (const n of cached) {
     const freshVersion = map.get(n.dateStr);
-    if (freshVersion && !n.oximetry && freshVersion.oximetry) {
+    if (preferFresh && freshVersion) {
+      map.set(n.dateStr, n.oximetry ? { ...freshVersion, oximetry: n.oximetry, oximetryTrace: n.oximetryTrace } : freshVersion);
+    } else if (freshVersion && !n.oximetry && freshVersion.oximetry) {
       map.set(n.dateStr, { ...n, oximetry: freshVersion.oximetry, oximetryTrace: freshVersion.oximetryTrace });
     } else {
       map.set(n.dateStr, n);
