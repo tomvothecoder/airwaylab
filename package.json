@@ -6,7 +6,7 @@
     "node": "20.x"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "node scripts/dev.mjs",
     "build": "node scripts/check-version.mjs && next build --webpack",
     "start": "next start",
     "lint": "eslint .",

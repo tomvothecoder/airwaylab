@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { oscarPermission, oscarPicker, readOscarConnection, saveOscarConnection, scanOscarBackup, type OscarConnection } from '@/lib/oscar-backup';
+import { hasAutomaticOscarReader, isLoopbackContext, isOscarReaderPaused, isStandaloneOscar, oscarPermission, oscarPicker, readOscarConnection, saveOscarConnection, scanOscarBackup, scanOscarReader, type OscarConnection } from '@/lib/oscar-backup';
 import { loadPersistedResults } from '@/lib/persistence';
 import { validateSDFiles } from '@/lib/upload-validation';
 
@@ -15,10 +15,12 @@ type Props = {
 export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
   const [available, setAvailable] = useState(false);
   const [connection, setConnection] = useState<OscarConnection>();
+  const pairingToken = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const [reconnect, setReconnect] = useState(false);
   const [message, setMessage] = useState('');
   const running = useRef(false);
+  const localDev = process.env.NODE_ENV === 'development';
 
   const refresh = useCallback(async (current: OscarConnection | undefined, interactive: boolean) => {
     if (running.current) return;
@@ -31,24 +33,27 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
         const handle = await oscarPicker()?.();
         if (!handle) return;
         current = { handle, auto: false };
-      } else if (!await oscarPermission(current.handle, interactive)) {
+      } else if (current.handle && !await oscarPermission(current.handle, interactive)) {
         setReconnect(true);
         setMessage('Reconnect the backup to let AirwayLab read it again.');
         return;
       }
-      const { files, fingerprint } = await scanOscarBackup(current.handle);
-      const validation = validateSDFiles(files);
-      if (!validation.valid || validation.deviceType !== 'resmed') {
-        setMessage('Select the ResMed Backup folder containing DATALOG and uncompressed EDF flow files.');
-        return;
-      }
+      const scan = current.handle ? await scanOscarBackup(current.handle) : await scanOscarReader(current.token);
+      const { fingerprint } = scan;
       setReconnect(false);
       const cached = await loadPersistedResults();
       if (current.fingerprint === fingerprint && cached?.nights.length && cached.savedAt === current.savedAt) {
         setMessage('Your OSCAR backup is up to date.');
         return;
       }
+      const files = 'loadFiles' in scan ? await scan.loadFiles() : scan.files;
+      const validation = validateSDFiles(files);
+      if (!validation.valid || validation.deviceType !== 'resmed') {
+        setMessage('Use the ResMed Backup folder containing DATALOG and uncompressed EDF flow files.');
+        return;
+      }
       await saveOscarConnection(current);
+      pairingToken.current = undefined;
       setConnection(current);
       if (!await onAnalyze(files)) {
         setMessage('Refresh did not finish cleanly. Check the results or try refreshing again.');
@@ -64,7 +69,9 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
       if (current && error instanceof DOMException && ['NotFoundError', 'NotAllowedError', 'NotReadableError'].includes(error.name)) {
         setReconnect(true);
       }
-      setMessage('Could not read the OSCAR backup. Select the Backup folder again or use Select Folder.');
+      if (current?.localReader) setMessage('Could not read the OSCAR backup. Check OSCAR_BACKUP_DIR and refresh again.');
+      else if (current?.token) setMessage('Could not read the OSCAR backup. Check that the reader is running, or open its pairing link again.');
+      else setMessage('Could not read the OSCAR backup. Select the Backup folder again or use Select Folder.');
     } finally {
       running.current = false;
       setBusy(false);
@@ -73,20 +80,32 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
   }, [onAnalyze, onBusy]);
 
   useEffect(() => {
-    if (!oscarPicker()) return;
+    if (localDev && isLoopbackContext()) setAvailable(true);
+    if (!isStandaloneOscar()) return;
+    try {
+      const token = sessionStorage.getItem('airwaylab_oscar_pairing');
+      sessionStorage.removeItem('airwaylab_oscar_pairing');
+      if (token && /^[0-9a-f]{64}$/.test(token)) pairingToken.current = token;
+    } catch {
+      setMessage('Browser storage is unavailable. You can still use Select Folder.');
+    }
     let active = true;
-    void readOscarConnection().then(saved => {
+    const automatic = hasAutomaticOscarReader();
+    void Promise.all([readOscarConnection(), automatic ? isOscarReaderPaused() : false]).then(([saved, paused]) => {
       if (!active) return;
-      setAvailable(true);
-      setConnection(saved);
-      if (saved?.auto) void refresh(saved, false);
+      setAvailable(Boolean(localDev || oscarPicker() || saved?.token || pairingToken.current));
+      const current: OscarConnection | undefined = automatic && !paused
+        ? saved?.localReader ? saved : { localReader: true, auto: true }
+        : saved?.localReader && !automatic ? undefined : saved;
+      setConnection(current);
+      if (current?.auto && !pairingToken.current) void refresh(current, false);
     }).catch(() => {
       if (!active) return;
-      setAvailable(true);
+      setAvailable(Boolean(localDev || oscarPicker() || pairingToken.current));
       setMessage('Could not restore the OSCAR connection. You can still use Select Folder.');
     });
     return () => { active = false; };
-  }, [refresh]);
+  }, [localDev, refresh]);
 
   async function changeConnection(next?: OscarConnection) {
     running.current = true;
@@ -105,21 +124,37 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
   }
 
   if (!available) return null;
+  const pending = pairingToken.current;
   const locked = disabled || busy;
+  const automatic = hasAutomaticOscarReader();
+  const canConnect = Boolean(automatic || pending || connection || oscarPicker());
+  const connect = () => refresh(pending ? { token: pending, auto: connection?.auto ?? false }
+    : connection ?? (automatic ? { localReader: true, auto: true } : undefined), true);
   return (
     <section aria-label="OSCAR backup" className="mx-auto mb-4 max-w-lg space-y-2 rounded-lg border p-3">
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={locked} onClick={() => void refresh(connection, true)}>
-          {busy ? 'Checking OSCAR backup…' : reconnect ? 'Reconnect OSCAR Backup' : connection ? 'Refresh OSCAR Backup' : 'Connect OSCAR Backup'}
-        </Button>
-        {connection && reconnect && <Button variant="outline" size="sm" disabled={locked} onClick={() => void refresh(undefined, true)}>Choose another folder</Button>}
+        {localDev && !canConnect && (
+          <Button variant="outline" size="sm" disabled={locked} onClick={() => setMessage('Set OSCAR_BACKUP_DIR in .env.local and restart npm run dev to connect automatically.')}>
+            Connect OSCAR Reader
+          </Button>
+        )}
+        {canConnect && (
+          <Button variant="outline" size="sm" disabled={locked} onClick={() => void connect()}>
+            {busy ? 'Checking OSCAR backup…' : pending ? 'Connect OSCAR Reader' : reconnect ? 'Reconnect OSCAR Backup' : connection ? 'Refresh OSCAR Backup' : 'Connect OSCAR Backup'}
+          </Button>
+        )}
+        {connection?.handle && reconnect && <Button variant="outline" size="sm" disabled={locked} onClick={() => void refresh(undefined, true)}>Choose another folder</Button>}
         {connection && <Button variant="ghost" size="sm" disabled={locked} onClick={() => void changeConnection()}>Disconnect</Button>}
       </div>
       {connection && <label className="flex items-center gap-2 text-sm">
         <input type="checkbox" checked={connection.auto} disabled={locked} onChange={e => void changeConnection({ ...connection, auto: e.target.checked })} />
         Refresh when Analyze opens
       </label>}
-      <p className="text-xs text-muted-foreground">Choose the ResMed Backup folder in your OSCAR profile. AirwayLab reads it in this browser.</p>
+      <p className="text-xs text-muted-foreground">
+        {automatic || pending || connection?.token || !oscarPicker()
+          ? 'The local reader only opens the OSCAR backup you configured. AirwayLab analyzes the files in this browser.'
+          : 'Choose the ResMed Backup folder in your OSCAR profile. AirwayLab reads it in this browser.'}
+      </p>
       <p role="status" className="text-sm text-muted-foreground">{message}</p>
     </section>
   );

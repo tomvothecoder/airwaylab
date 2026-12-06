@@ -87,6 +87,28 @@ Open [http://localhost:3000](http://localhost:3000).
 
 On a standalone local install (no Supabase, PostHog, or Sentry browser configuration), Chrome or Edge can remember your ResMed OSCAR backup. In **Analyze**, choose **Connect OSCAR Backup** and select `OSCAR20_Data/Profiles/<profile>/<machine>/Backup` (older OSCAR versions use `OSCAR_Data`). Click **Refresh OSCAR Backup** after importing data in OSCAR, or enable **Refresh when Analyze opens**. If permission expires, reconnect manually. Other browsers can use **Select Folder**. Clear local data before configuring cloud features on the same origin if you want to keep those results separate.
 
+#### Firefox and Safari: run the local OSCAR reader
+
+For automatic refresh in developer mode, set the path to your OSCAR profile’s `Backup` folder in `.env.local`:
+
+```dotenv
+OSCAR_BACKUP_DIR="~/Documents/OSCAR20_Data/Profiles/<profile>/<machine>/Backup"
+```
+
+Restart `npm run dev` and open [Analyze](http://127.0.0.1:3000/analyze). No pairing link is needed. This setting turns on the read-only loopback reader and disables cloud and telemetry in that dev process. Use it only on a trusted machine: other software on the computer can reach the loopback server. **Disconnect** pauses the connection in that browser; remove `OSCAR_BACKUP_DIR` and restart to turn the reader off entirely.
+
+For a production-mode standalone instance, build and start from the project root:
+
+```bash
+export NEXT_PUBLIC_SUPABASE_URL= NEXT_PUBLIC_SUPABASE_ANON_KEY=
+export NEXT_PUBLIC_POSTHOG_KEY= NEXT_PUBLIC_SENTRY_DSN=
+export SUPABASE_URL= SUPABASE_SERVICE_ROLE_KEY=
+npm run build
+node scripts/oscar-reader.mjs "$HOME/Documents/OSCAR20_Data/Profiles/<profile>/<machine>/Backup"
+```
+
+Open the **private pairing link printed in your terminal**, then click **Connect OSCAR Reader**. You can now refresh manually or opt into refresh when Analyze opens. The reader listens only on `127.0.0.1:3125`, serves the selected backup read-only, and sends files only to the local browser. Keep the terminal open; after restarting the reader, use the new pairing link. **Select Folder** still works without the reader.
+
 ### Tests
 
 ```bash
