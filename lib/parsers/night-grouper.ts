@@ -58,7 +58,7 @@ export function extractPLDFilenameDate(filePath: string): string | null {
  *    - Midnight to noon → previous date
  *    - Noon to 6 PM → current date
  */
-function determineSleepNight(edf: EDFFile): string {
+export function determineSleepNight(edf: Pick<EDFFile, 'filePath' | 'recordingDate'>): string {
   // Try folder date first
   const folderDate = extractFolderDate(edf.filePath);
   if (folderDate) return folderDate;

@@ -69,17 +69,7 @@ export function parseEDF(buffer: ArrayBuffer, filePath: string): EDFFile {
   }
 
   // --- Parse recording date ---
-  const dateParts = header.startDate.split('.');
-  let year = parseInt(dateParts[2] || '0');
-  if (year < 100) {
-    year += year < 85 ? 2000 : 1900;
-  }
-  const recordingDate = new Date(
-    year,
-    parseInt(dateParts[1] || '1') - 1,
-    parseInt(dateParts[0] || '1'),
-    ...parseTime(header.startTime)
-  );
+  const recordingDate = parseEDFRecordingDate(header.startDate, header.startTime);
 
   // --- Per-signal headers ---
   let offset = 256;
@@ -457,6 +447,20 @@ export function parseSTR(buffer: ArrayBuffer): {
 
 function readField(buffer: ArrayBuffer, decoder: TextDecoder, offset: number, length: number): string {
   return decoder.decode(new Uint8Array(buffer, offset, length)).trim();
+}
+
+export function parseEDFRecordingDate(startDate: string, startTime: string): Date {
+  const dateParts = startDate.split('.');
+  let year = parseInt(dateParts[2] || '0');
+  if (year < 100) {
+    year += year < 85 ? 2000 : 1900;
+  }
+  return new Date(
+    year,
+    parseInt(dateParts[1] || '1') - 1,
+    parseInt(dateParts[0] || '1'),
+    ...parseTime(startTime)
+  );
 }
 
 function parseTime(timeStr: string): [number, number, number] {

@@ -249,7 +249,7 @@ export function parseSA2(buffer: ArrayBuffer, filePath: string): ParsedOximetry 
  * 1. DATALOG folder date (most reliable)
  * 2. Time heuristic: 6PM–midnight → current, midnight–noon → previous
  */
-function determineSA2NightDate(filePath: string, recordingDate: Date): string {
+export function determineSA2NightDate(filePath: string, recordingDate: Date): string {
   // Try DATALOG folder date
   const folderMatch = filePath.match(/DATALOG\/(\d{8})\//);
   if (folderMatch) {
