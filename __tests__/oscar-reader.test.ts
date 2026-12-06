@@ -52,7 +52,8 @@ it('requires same-origin browser metadata even when automatic mode is enabled', 
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const port = (server.address() as AddressInfo).port;
+    const origin = `http://127.0.0.1:${port}`;
     const status = async (headers: Record<string, string>) => {
       const [response] = await once(get(`${origin}/_oscar-reader/files`, { headers }), 'response') as [IncomingMessage];
       response.resume();
@@ -63,6 +64,9 @@ it('requires same-origin browser metadata even when automatic mode is enabled', 
     expect(await status({ ...headers, 'Sec-Fetch-Site': 'cross-site' })).toBe(403);
     expect(await status({ ...headers, Origin: 'https://example.com' })).toBe(403);
     expect(await status(headers)).toBe(200);
+    expect(await status({ ...headers, Host: `localhost:${port}`, Origin: `http://localhost:${port}` })).toBe(200);
+    expect(await status({ ...headers, Host: `localhost:${port}`, Origin: origin })).toBe(403);
+    expect(await status({ ...headers, Host: `example.com:${port}` })).toBe(403);
   } finally {
     server.closeAllConnections();
     server.close();

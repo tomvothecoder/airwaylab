@@ -97,7 +97,7 @@ For automatic refresh in developer mode, set the path to your OSCAR profile’s 
 OSCAR_BACKUP_DIR="~/Documents/OSCAR20_Data/Profiles/<profile>/<machine>/Backup"
 ```
 
-Restart `npm run dev` and open [Analyze](http://127.0.0.1:3000/analyze). No pairing link is needed. This setting turns on the read-only loopback reader and disables cloud and telemetry in that dev process. Use it only on a trusted machine: other software on the computer can reach the loopback server. **Disconnect** pauses the connection in that browser; remove `OSCAR_BACKUP_DIR` and restart to turn the reader off entirely.
+Restart `pnpm run dev` (or `npm run dev`) and open [Analyze](http://localhost:3000/analyze). No pairing link is needed. This setting turns on the read-only loopback reader and disables cloud and telemetry in that dev process. Use it only on a trusted machine: other software on the computer can reach the loopback server. **Disconnect** pauses the connection in that browser; remove `OSCAR_BACKUP_DIR` and restart to turn the reader off entirely.
 
 For a production-mode standalone instance, build and start from the project root:
 

@@ -26,8 +26,10 @@ export async function createOscarServer(directory, appHandler, automatic = false
   let activeReads = 0;
   const server = createServer(async (req, res) => {
     const url = req.url ?? '';
-    const authority = `${host}:${req.socket.localPort}`;
-    if (req.headers.host !== authority || !url.startsWith('/') || url.startsWith('//')) {
+    const port = req.socket.localPort;
+    const authority = req.headers.host;
+    const isLoopbackHost = authority === `${host}:${port}` || (automatic && authority === `localhost:${port}`);
+    if (!isLoopbackHost || !url.startsWith('/') || url.startsWith('//')) {
       res.writeHead(403).end();
       return;
     }
@@ -175,7 +177,7 @@ export async function start(args) {
   server.on('error', () => { console.error('Could not start the local OSCAR reader. Check whether the port is in use.'); process.exitCode = 1; });
   server.listen(port, host, () => {
     const origin = `http://${host}:${server.address().port}`;
-    if (automatic) console.info(`Automatic OSCAR refresh enabled for this local dev server. Open ${origin}/analyze`);
+    if (automatic) console.info(`Automatic OSCAR refresh enabled for this local dev server. Open http://localhost:${server.address().port}/analyze`);
     else console.info(`Open this private pairing link in your browser:\n${origin}${prefix}pair#${token}`);
   });
 }
