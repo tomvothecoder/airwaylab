@@ -95,7 +95,7 @@ const GOLDEN = {
 } as const;
 
 describe('Golden-output regression — guards do not change valid results', () => {
-  it('parses the real fixture and reproduces the captured baseline exactly', () => {
+  it('parses the real fixture and reproduces the captured baseline', () => {
     const edf = parseFixture(GOLDEN_FIXTURE);
 
     expect(edf.samplingRate).toBe(GOLDEN.samplingRate);
@@ -104,8 +104,12 @@ describe('Golden-output regression — guards do not change valid results', () =
     const glasgow = computeGlasgowIndex(edf.flowData, edf.samplingRate);
     expect(glasgow).toEqual(GOLDEN.glasgow);
 
-    const wat = computeWAT(edf.flowData, edf.samplingRate);
-    expect(wat).toEqual(GOLDEN.wat);
+    const { periodicityIndex, ...wat } = computeWAT(edf.flowData, edf.samplingRate);
+    const { periodicityIndex: expectedPeriodicity, ...expectedWat } = GOLDEN.wat;
+    expect(wat).toEqual(expectedWat);
+    // FFT math can differ by one representable step across runtimes.
+    const oneUlp = 2 ** (Math.floor(Math.log2(expectedPeriodicity)) - 52);
+    expect(Math.abs(periodicityIndex - expectedPeriodicity)).toBeLessThanOrEqual(oneUlp);
 
     const ned = computeNED(edf.flowData, edf.samplingRate) as unknown as Record<
       string,
