@@ -15,6 +15,7 @@ import { SharedChartToolbar } from '@/components/charts/shared-chart-toolbar';
 import { ChartInteractionHint } from '@/components/charts/chart-interaction-hint';
 import { SyncedViewportProvider, useSyncedViewport } from '@/hooks/use-synced-viewport';
 import { useWaveform } from '@/hooks/use-waveform';
+import type { OscarNightLoader } from '@/lib/oscar-index';
 import { ErrorBoundary } from '@/components/common/error-boundary';
 import { MachineSettingsBar } from '@/components/common/machine-settings-bar';
 import { formatElapsedTimeShort, decimateFlowRange, decimatePressureRange, getTargetRate } from '@/lib/waveform-utils';
@@ -36,6 +37,7 @@ interface Props {
   therapyChangeDate: string | null;
   isDemo: boolean;
   sdFiles: File[];
+  loadOscarNight?: OscarNightLoader;
   onReUpload?: () => void;
   onUploadOximetry?: () => void;
 }
@@ -246,10 +248,11 @@ export function GraphsTab({
   therapyChangeDate,
   isDemo,
   sdFiles,
+  loadOscarNight,
   onReUpload,
   onUploadOximetry,
 }: Props) {
-  const { state, cloudLoading, cloudAttempted, retry } = useWaveform(selectedNight, isDemo, sdFiles);
+  const { state, cloudLoading, cloudAttempted, retry } = useWaveform(selectedNight, isDemo, sdFiles, loadOscarNight);
   const [visibleTypes, setVisibleTypes] = useState<Set<EventType>>(
     () => new Set(ALL_EVENT_TYPES.filter((t) => t !== 'm-shape'))
   );

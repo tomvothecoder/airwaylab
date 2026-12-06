@@ -6,6 +6,7 @@ import { useSearchParams } from 'next/navigation';
 import { FileUpload } from '@/components/upload/file-upload';
 import { OscarBackup } from '@/components/upload/oscar-backup';
 import { isStandaloneOscar } from '@/lib/oscar-backup';
+import type { OscarNightLoader } from '@/lib/oscar-index';
 import { waveformOrchestrator } from '@/lib/waveform-orchestrator';
 import { ProgressDisplay } from '@/components/upload/progress-display';
 import { ContributionNudgeDialog } from '@/components/upload/contribution-nudge-dialog';
@@ -108,6 +109,7 @@ function AnalyzePageInner() {
   const [state, setState] = useState<AnalysisState>(orchestrator.getState());
   const [oscarBusy, setOscarBusy] = useState(false);
   const [oscarRevision, setOscarRevision] = useState(0);
+  const [oscarSource, setOscarSource] = useState<OscarNightLoader>();
   const oscarRunRef = useRef(false);
   const oscarBusyRef = useRef(false);
   const [selectedNight, setSelectedNight] = useState<number>(0);
@@ -481,6 +483,7 @@ function AnalyzePageInner() {
     (sdFiles: File[], oxFiles: File[], deviceType?: string, bmcSerial?: string) => {
       if (oscarBusyRef.current) return;
       oscarRunRef.current = false;
+      setOscarSource(undefined);
       setIsDemo(false);
       sdFilesRef.current = sdFiles;
       if (lifetimeNights > 0) {
@@ -496,13 +499,15 @@ function AnalyzePageInner() {
     setOscarBusy(busy);
   }, []);
 
-  const analyzeOscar = useCallback(async (files: File[]) => {
+  const onOscarSource = useCallback((loadNight?: OscarNightLoader) => setOscarSource(() => loadNight), []);
+
+  const analyzeOscar = useCallback(async (files: File[], dates?: ReadonlySet<string>) => {
     if (['uploading', 'processing'].includes(orchestrator.getState().status)) return false;
     oscarRunRef.current = true;
     sdFilesRef.current = files;
     waveformOrchestrator.reset();
     try {
-      await orchestrator.analyze(files, undefined, 'resmed', undefined, tierRef.current, overrideWindowDaysRef.current, true);
+      await orchestrator.analyze(files, undefined, 'resmed', undefined, tierRef.current, overrideWindowDaysRef.current, true, dates);
       return !orchestrator.getState().persistenceWarning;
     } catch {
       // The orchestrator already surfaces the error in the UI.
@@ -636,6 +641,7 @@ function AnalyzePageInner() {
     // the local footprint) — frees space without touching the account/server.
     try {
       await clearAllLocalData();
+      setOscarSource(undefined);
       setOscarRevision(revision => revision + 1);
     } catch (err) {
       Sentry.captureException(err, { tags: { action: 'clear-local-data' } });
@@ -875,7 +881,7 @@ function AnalyzePageInner() {
       )}
 
       {!isDemo && searchParams.get('demo') === null && (
-        <OscarBackup key={oscarRevision} disabled={status === 'uploading' || status === 'processing'} onBusy={onOscarBusy} onAnalyze={analyzeOscar} />
+        <OscarBackup key={oscarRevision} disabled={status === 'uploading' || status === 'processing'} onBusy={onOscarBusy} onAnalyze={analyzeOscar} onSource={onOscarSource} />
       )}
 
       {/* Upload State — hidden while refreshing */}
@@ -1263,6 +1269,7 @@ function AnalyzePageInner() {
                   therapyChangeDate={therapyChangeDate}
                   isDemo={isDemo}
                   sdFiles={sdFilesRef.current}
+                  loadOscarNight={oscarSource}
                   onReUpload={handleReset}
                   onUploadOximetry={
                     !isDemo && !currentNight.oximetry

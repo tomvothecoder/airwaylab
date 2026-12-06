@@ -82,7 +82,9 @@ export async function createOscarServer(directory, appHandler, automatic = false
         res.end(JSON.stringify(listed));
         return;
       }
-      const id = url.slice(prefix.length);
+      const route = url.slice(prefix.length);
+      const timestampOnly = route.startsWith('timestamp/');
+      const id = timestampOnly ? route.slice('timestamp/'.length) : route;
       const file = files.get(id);
       if (!file) {
         res.writeHead(404).end();
@@ -99,6 +101,13 @@ export async function createOscarServer(directory, appHandler, automatic = false
         const identity = fileId(file.path, stat);
         if (!stat.isFile() || stat.nlink !== 1 || identity !== id || await realpath(path) !== path) {
           res.writeHead(409).end();
+          return;
+        }
+        if (timestampOnly) {
+          const bytes = Buffer.alloc(16);
+          const { bytesRead } = await fd.read(bytes, 0, bytes.length, 168);
+          res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': bytesRead });
+          res.end(bytes.subarray(0, bytesRead));
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': file.size });

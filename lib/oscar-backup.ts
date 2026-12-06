@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { OscarIndex, OscarInput } from './oscar-index';
 
 type Access = 'granted' | 'denied' | 'prompt';
 type BackupHandle = FileSystemDirectoryHandle & {
@@ -10,6 +11,7 @@ export type OscarConnection = ({ handle: BackupHandle; token?: never; localReade
   auto: boolean;
   fingerprint?: string;
   savedAt?: number;
+  index?: OscarIndex | null;
 };
 
 const stores = 'connection';
@@ -50,8 +52,14 @@ export async function scanOscarBackup(handle: BackupHandle) {
       files.push(await withPath(entry, entry.name));
     }
   }
-  const metadata = files.map(f => JSON.stringify([f.webkitRelativePath, f.size, f.lastModified])).sort();
-  return { files, fingerprint: await fingerprintFor(metadata) };
+  const inputs: OscarInput[] = files.map(file => ({
+    path: file.webkitRelativePath,
+    size: file.size,
+    fingerprint: JSON.stringify([file.webkitRelativePath, file.size, file.lastModified]),
+    readTimestamp: () => file.slice(168, 184).arrayBuffer(),
+    load: async () => file,
+  }));
+  return { inputs, fingerprint: await fingerprintFor(inputs.map(input => input.fingerprint).sort()) };
 }
 
 const readerListing = z.array(z.object({
@@ -64,22 +72,19 @@ const readerPath = '/_oscar-reader/';
 
 export async function scanOscarReader(token?: string) {
   const listing = readerListing.parse(await (await readerFetch(token, 'files')).json());
-  return {
-    fingerprint: await fingerprintFor(listing.map(file => file.id).sort()),
-    async loadFiles() {
-      const files: File[] = [];
-      for (let i = 0; i < listing.length; i += 4) {
-        const batch = await Promise.all(listing.slice(i, i + 4).map(async ({ id, path, size, lastModified }) => {
-          const data = await (await readerFetch(token, id)).blob();
-          if (data.size !== size) throw new Error('Backup changed during refresh.');
-          const file = new File([data], path.split('/').at(-1)!, { lastModified });
-          return Object.defineProperty(file, 'webkitRelativePath', { value: `Backup/${path}` });
-        }));
-        files.push(...batch);
-      }
-      return files;
+  const inputs: OscarInput[] = listing.map(({ id, path, size, lastModified }) => ({
+    path: `Backup/${path}`,
+    size,
+    fingerprint: id,
+    readTimestamp: async () => (await readerFetch(token, `timestamp/${id}`)).arrayBuffer(),
+    async load() {
+      const data = await (await readerFetch(token, id)).blob();
+      if (data.size !== size) throw new Error('Backup changed during refresh.');
+      const file = new File([data], path.split('/').at(-1)!, { lastModified });
+      return Object.defineProperty(file, 'webkitRelativePath', { value: `Backup/${path}` });
     },
-  };
+  }));
+  return { inputs, fingerprint: await fingerprintFor(listing.map(file => file.id).sort()) };
 }
 
 async function readerFetch(token: string | undefined, path: string) {

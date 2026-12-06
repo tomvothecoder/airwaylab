@@ -12,7 +12,8 @@ it('exposes only listed backup files to the paired loopback client', async () =>
   const directory = await mkdtemp(join(tmpdir(), 'oscar-reader-'));
   const path = 'DATALOG/2026/example_BRP.edf';
   await mkdir(join(directory, 'DATALOG/2026'), { recursive: true });
-  await writeFile(join(directory, path), 'flow');
+  const edf = `${' '.repeat(168)}31.12.2522.01.00more data`;
+  await writeFile(join(directory, path), edf);
   await writeFile(join(directory, 'private.txt'), 'private');
   await symlink(join(directory, 'private.txt'), join(directory, 'DATALOG/2026/link.edf'));
   const { server, token } = await createOscarServer(directory, () => {});
@@ -31,9 +32,12 @@ it('exposes only listed backup files to the paired loopback client', async () =>
     const list = await fetch(`${url}files`, { headers });
     expect(list.headers.get('cache-control')).toBe('no-store');
     const files = await list.json();
-    expect(files).toEqual([{ path, id: expect.any(String), size: 4, lastModified: expect.any(Number) }]);
+    expect(files).toEqual([{ path, id: expect.any(String), size: edf.length, lastModified: expect.any(Number) }]);
     const fileUrl = `${url}${files[0].id}`;
-    expect(await (await fetch(fileUrl, { headers })).text()).toBe('flow');
+    expect(await (await fetch(fileUrl, { headers })).text()).toBe(edf);
+    const timestampUrl = `${url}timestamp/${files[0].id}`;
+    expect((await fetch(timestampUrl)).status).toBe(403);
+    expect(await (await fetch(timestampUrl, { headers })).text()).toBe('31.12.2522.01.00');
     await rm(join(directory, path));
     await symlink(join(directory, 'private.txt'), join(directory, path));
     expect((await fetch(fileUrl, { headers })).status).toBe(409);

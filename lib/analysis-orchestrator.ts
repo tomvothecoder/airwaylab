@@ -126,7 +126,8 @@ class AnalysisOrchestrator {
     bmcSerial?: string,
     tier: Tier = 'community',
     overrideWindowDays?: number,
-    localRefresh = false
+    localRefresh = false,
+    expectedOscarDates?: ReadonlySet<string>
   ): Promise<NightResult[]> {
     this.currentTier = tier;
     this.currentOverrideWindowDays = overrideWindowDays;
@@ -306,7 +307,7 @@ class AnalysisOrchestrator {
       const newNights = await this.runWorker(files, oximetryCSVs, localRefresh ? undefined : (night) => {
         this.incrementalNights.push(night);
         this.debouncedPersist();
-      }, deviceType, bmcSerial, 1, localRefresh);
+      }, deviceType, bmcSerial, 1, localRefresh, expectedOscarDates);
       if (localRefresh && newNights.length === 0) throw new Error('No usable nights were found in the backup.');
 
       // ── Clean up incremental state ──
@@ -381,7 +382,8 @@ class AnalysisOrchestrator {
     deviceType?: string,
     bmcSerial?: string,
     attempt = 1,
-    localRefresh = false
+    localRefresh = false,
+    expectedOscarDates?: ReadonlySet<string>
   ): Promise<NightResult[]> {
     return new Promise((resolve, reject) => {
       // Progress-aware timeout: resets on any worker message.
@@ -510,6 +512,10 @@ class AnalysisOrchestrator {
               reject(new Error('Some OSCAR files could not be analyzed. Re-import the backup in OSCAR and retry.'));
               break;
             }
+            if (expectedOscarDates && (safeNights.length !== expectedOscarDates.size || safeNights.some(night => !expectedOscarDates.has(night.dateStr)))) {
+              reject(new Error('The analyzed nights did not match the OSCAR backup index. Previous results were kept.'));
+              break;
+            }
             Promise.allSettled([...pendingIdbWrites, ...stagedWrites.map(write => write())]).then(() => resolve(safeNights));
             break;
           }
@@ -578,7 +584,7 @@ class AnalysisOrchestrator {
             category: 'analysis',
             level: 'warning',
           });
-          this.runWorker(files, oximetryCSVs, onNightComplete, deviceType, bmcSerial, 2, localRefresh)
+          this.runWorker(files, oximetryCSVs, onNightComplete, deviceType, bmcSerial, 2, localRefresh, expectedOscarDates)
             .then(resolve)
             .catch(reject);
           return;

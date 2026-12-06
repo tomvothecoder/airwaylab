@@ -4,15 +4,17 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { hasAutomaticOscarReader, isLoopbackContext, isOscarReaderPaused, isStandaloneOscar, oscarPermission, oscarPicker, readOscarConnection, saveOscarConnection, scanOscarBackup, scanOscarReader, type OscarConnection } from '@/lib/oscar-backup';
 import { loadPersistedResults } from '@/lib/persistence';
+import { loadOscarFiles, planOscarRefresh, type OscarNightLoader } from '@/lib/oscar-index';
 import { validateSDFiles } from '@/lib/upload-validation';
 
 type Props = {
   disabled: boolean;
   onBusy: (busy: boolean) => void;
-  onAnalyze: (files: File[]) => Promise<boolean>;
+  onAnalyze: (files: File[], dates?: ReadonlySet<string>) => Promise<boolean>;
+  onSource: (loadNight?: OscarNightLoader) => void;
 };
 
-export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
+export function OscarBackup({ disabled, onBusy, onAnalyze, onSource }: Props) {
   const [available, setAvailable] = useState(false);
   const [connection, setConnection] = useState<OscarConnection>();
   const pairingToken = useRef<string | undefined>(undefined);
@@ -42,11 +44,22 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
       const { fingerprint } = scan;
       setReconnect(false);
       const cached = await loadPersistedResults();
-      if (current.fingerprint === fingerprint && cached?.nights.length && cached.savedAt === current.savedAt) {
+      const cachedDates = new Set(cached?.nights.map(night => night.dateStr));
+      const snapshotUnchanged = current.fingerprint === fingerprint && cachedDates.size > 0 && cached?.savedAt === current.savedAt;
+      if (snapshotUnchanged && current.index === null) {
         setMessage('Your OSCAR backup is up to date.');
         return;
       }
-      const files = 'loadFiles' in scan ? await scan.loadFiles() : scan.files;
+      const plan = await planOscarRefresh(scan.inputs, current.index ?? undefined, cachedDates);
+      if (plan.dates?.size === 0 || (snapshotUnchanged && current.index === undefined)) {
+        const next = { ...current, fingerprint, index: plan.index ?? null, savedAt: cached?.savedAt };
+        await saveOscarConnection(next);
+        setConnection(next);
+        onSource(plan.loadNight);
+        setMessage('Your OSCAR backup is up to date.');
+        return;
+      }
+      const files = await loadOscarFiles(plan.inputs);
       const validation = validateSDFiles(files);
       if (!validation.valid || validation.deviceType !== 'resmed') {
         setMessage('Use the ResMed Backup folder containing DATALOG and uncompressed EDF flow files.');
@@ -55,14 +68,15 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
       await saveOscarConnection(current);
       pairingToken.current = undefined;
       setConnection(current);
-      if (!await onAnalyze(files)) {
+      if (!await onAnalyze(files, plan.dates)) {
         setMessage('Refresh did not finish cleanly. Check the results or try refreshing again.');
         return;
       }
       const result = await loadPersistedResults();
-      const next = { ...current, fingerprint, savedAt: result?.savedAt };
+      const next = { ...current, fingerprint, index: plan.index ?? null, savedAt: result?.savedAt };
       await saveOscarConnection(next);
       setConnection(next);
+      onSource(plan.loadNight);
       setMessage('OSCAR backup refreshed.');
     } catch (error) {
       if (error instanceof DOMException && error.name === 'AbortError') return;
@@ -77,7 +91,7 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
       setBusy(false);
       onBusy(false);
     }
-  }, [onAnalyze, onBusy]);
+  }, [onAnalyze, onBusy, onSource]);
 
   useEffect(() => {
     if (localDev && isLoopbackContext()) setAvailable(true);
@@ -113,6 +127,7 @@ export function OscarBackup({ disabled, onBusy, onAnalyze }: Props) {
     try {
       await saveOscarConnection(next);
       setConnection(next);
+      if (!next) onSource();
       setReconnect(false);
       setMessage(next ? '' : 'OSCAR backup disconnected. Existing results were kept.');
     } catch {

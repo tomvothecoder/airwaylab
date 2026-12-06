@@ -5,11 +5,13 @@ import { generateSyntheticWaveform } from '@/lib/waveform-utils';
 import { loadCloudFiles } from '@/lib/storage/cloud-file-loader';
 import { useAuth } from '@/lib/auth/auth-context';
 import type { NightResult } from '@/lib/types';
+import type { OscarNightLoader } from '@/lib/oscar-index';
 
 export function useWaveform(
   selectedNight: NightResult,
   isDemo: boolean,
-  sdFiles: File[]
+  sdFiles: File[],
+  loadOscarNight?: OscarNightLoader,
 ): {
   state: WaveformState;
   cloudLoading: boolean;
@@ -20,6 +22,7 @@ export function useWaveform(
   const [state, setState] = useState<WaveformState>(waveformOrchestrator.getState());
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudAttempted, setCloudAttempted] = useState(false);
+  const [retryOscar, setRetryOscar] = useState(0);
   const cloudAttemptedDates = useRef(new Set<string>());
 
   useEffect(() => {
@@ -48,6 +51,18 @@ export function useWaveform(
       );
       synthetic.dateStr = dateStr;
       waveformOrchestrator.setDemoWaveform(synthetic);
+    } else if (loadOscarNight) {
+      void (async () => {
+        try {
+          const cached = await waveformOrchestrator.loadFromIDB(dateStr);
+          if (cached || cancelled) return;
+          setState({ status: 'loading', waveform: null, error: null });
+          const files = await loadOscarNight(dateStr);
+          if (!cancelled) await waveformOrchestrator.extract(files, dateStr, selectedNight.ned.reraTimestamps);
+        } catch {
+          if (!cancelled) setState({ status: 'error', waveform: null, error: 'Could not read this night from the OSCAR backup. Refresh the backup and try again.' });
+        }
+      })();
     } else {
       // Try IndexedDB first (instant load from local cache)
       waveformOrchestrator.loadFromIDB(dateStr).then((cached) => {
@@ -98,10 +113,12 @@ export function useWaveform(
 
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- cloudAttemptedDates is a ref (stable identity), not state. Including it would cause infinite re-renders.
-  }, [selectedNight.dateStr, isDemo, user, sdFiles.length]);
+  }, [selectedNight.dateStr, isDemo, user, sdFiles.length, loadOscarNight, retryOscar]);
 
   const retry = useCallback(() => {
-    if (sdFiles.length > 0) {
+    if (loadOscarNight) {
+      setRetryOscar(value => value + 1);
+    } else if (sdFiles.length > 0) {
       waveformOrchestrator.extract(sdFiles, selectedNight.dateStr).catch((err) => {
         console.error('[use-waveform] retry failed:', err);
         Sentry.captureException(err, { extra: { context: 'waveform-retry', dateStr: selectedNight.dateStr } });
@@ -121,7 +138,7 @@ export function useWaveform(
         .catch(() => setCloudAttempted(true))
         .finally(() => setCloudLoading(false));
     }
-  }, [sdFiles, selectedNight.dateStr, user]);
+  }, [sdFiles, selectedNight.dateStr, user, loadOscarNight]);
 
   return { state, cloudLoading, cloudAttempted, retry };
 }
